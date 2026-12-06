@@ -2,6 +2,16 @@
 
 经纬是一款 macOS 应用，用画布整理目标与事件，并按天记录执行情况。应用使用 SwiftUI 构建，无需第三方依赖。
 
+## 下载与安装
+
+支持 macOS 14 或更高版本，兼容 Apple 芯片和 Intel 芯片。直接下载即可安装，无需安装 Xcode 或 Swift。
+
+1. [下载经纬 macOS 安装包](https://github.com/yininglee/jingwei/releases/latest/download/Jingwei-macOS.zip)。
+2. 在 Finder 的「下载」文件夹中双击 `Jingwei-macOS.zip`，解压出「经纬」。
+3. 把「经纬」拖到 Finder 左侧的「应用程序」，然后在「应用程序」中双击打开。
+
+此版本尚未经过 Apple 公证。如果首次打开时提示无法验证开发者，确认安装包来自本仓库后，在「系统设置 → 隐私与安全性」中点按「仍要打开」。[Apple 支持说明](https://support.apple.com/zh-cn/102445)
+
 ## 功能
 
 - 在画布上拖动节点，把事件关联到目标或其他事件。

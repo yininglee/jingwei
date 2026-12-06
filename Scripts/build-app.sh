@@ -9,6 +9,7 @@ app="$PWD/dist/经纬.app"
 resources="$app/Contents/Resources"
 
 mkdir -p "$app/Contents/MacOS" "$resources"
+cp LICENSE "$resources/LICENSE"
 if [[ "$configuration" == release ]]; then
     if [[ "$(uname -m)" == arm64 ]]; then
         secondary_arch=x86_64
