@@ -181,6 +181,7 @@ struct WorkspaceView: View {
                     addFocus: { addFocus(node.id) },
                     createChild: { create(.event, parentID: node.id) },
                     attach: { sheet = .attach(node.id) },
+                    detach: { store.detachEvent(node.id) },
                     select: reveal,
                     openRecord: { sheet = .execution($0, editing: false) }
                 )
@@ -211,6 +212,9 @@ struct WorkspaceView: View {
         }
         Button(node.kind == .goal ? "新建关联事件…" : "新建子事件…") { create(.event, parentID: node.id) }
         Button(node.kind == .goal ? "绑定已有事件…" : "绑定已有子事件…") { sheet = .attach(node.id) }
+        if node.kind == .event && node.parentID != nil {
+            Button("解除绑定") { store.detachEvent(node.id) }
+        }
         Divider()
         Button("删除\(node.kind.title)…", role: .destructive) {
             deletingID = node.id

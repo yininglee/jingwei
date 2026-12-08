@@ -9,7 +9,8 @@ struct WorkspaceChecks {
         checks.testFocusEnforcesTwoDistinctEventsPerLocalDay()
         checks.testCycleIsRejectedAndDeletingParentKeepsChildRecords()
         checks.testLocalReloadAndClearingExamplesPreserveUserRecords()
-        print("4 workspace checks passed.")
+        checks.testDetachingAnEventPreservesItsSubtreeAndRecords()
+        print("5 workspace checks passed.")
     }
 
     private func expect(_ condition: Bool, line: UInt = #line) {
@@ -100,6 +101,42 @@ struct WorkspaceChecks {
         expect(loaded.data.nodes.map(\.id) == [event.id])
         expect(loaded.data.node(event.id)?.x == -400)
         expect(loaded.data.executions == [record])
+        expect(loaded.data.focus(on: today) == [event.id])
+    }
+
+    @MainActor
+    func testDetachingAnEventPreservesItsSubtreeAndRecords() {
+        let url = FileManager.default.temporaryDirectory
+            .appending(path: UUID().uuidString)
+            .appending(path: "workspace.json")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = WorkspaceStore(url: url)
+        let goal = WorkspaceNode(kind: .goal, name: "goal", detail: "", color: .blue, x: 0, y: 0)
+        let parent = makeEvent("parent", parent: goal.id)
+        let event = makeEvent("event", parent: parent.id)
+        let child = makeEvent("child", parent: event.id)
+        let today = Date()
+        let record = Execution(eventID: child.id, date: today, detail: "done")
+        store.change {
+            $0 = WorkspaceData(nodes: [goal, parent, event, child], executions: [record])
+            _ = $0.setFocus(event.id, on: today)
+        }
+        expect(store.data.records(for: parent.id) == [record])
+
+        store.detachEvent(event.id)
+        store.detachEvent(parent.id)
+
+        let loaded = WorkspaceStore(url: url)
+        var unboundEvent = event
+        unboundEvent.parentID = nil
+        expect(loaded.issue == nil)
+        expect(loaded.data.nodes.count == 4)
+        expect(loaded.data.node(event.id) == unboundEvent)
+        expect(require(loaded.data.node(parent.id)).parentID == nil)
+        expect(loaded.data.node(child.id) == child)
+        expect(loaded.data.records(for: parent.id).isEmpty)
+        expect(loaded.data.records(for: event.id) == [record])
+        expect(loaded.data.records(on: today) == [record])
         expect(loaded.data.focus(on: today) == [event.id])
     }
 

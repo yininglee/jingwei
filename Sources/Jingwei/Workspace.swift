@@ -203,6 +203,12 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
+    func detachEvent(_ id: UUID) {
+        guard var event = data.node(id), event.kind == .event, event.parentID != nil else { return }
+        event.parentID = nil
+        saveNode(event)
+    }
+
     func moveNode(_ id: UUID, to point: CGPoint) {
         guard let index = data.nodes.firstIndex(where: { $0.id == id }) else { return }
         change {

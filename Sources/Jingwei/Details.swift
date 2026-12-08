@@ -10,6 +10,7 @@ struct NodeInspector: View {
     let addFocus: () -> Void
     let createChild: () -> Void
     let attach: () -> Void
+    let detach: () -> Void
     let select: (UUID) -> Void
     let openRecord: (Execution) -> Void
 
@@ -57,13 +58,24 @@ struct NodeInspector: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let parent = data.node(node.parentID) {
-                Button { select(parent.id) } label: {
-                    Label(parent.name, systemImage: parent.kind.icon)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(color.ink)
+                HStack(spacing: 8) {
+                    Button { select(parent.id) } label: {
+                        Label(parent.name, systemImage: parent.kind.icon)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(color.ink)
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                    .help("查看上级\(parent.kind.title)")
+                    Spacer(minLength: 0)
+                    Button("解除绑定", action: detach)
+                        .buttonStyle(ActionStyle())
+                        .fixedSize()
                 }
-                .buttonStyle(.plain)
-                .help("查看上级\(parent.kind.title)")
+            } else if node.kind == .event {
+                Label("自由事件", systemImage: "circle.dotted")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.muted)
             }
             if node.kind == .event {
                 HStack(spacing: 6) {
@@ -129,6 +141,11 @@ struct NodeInspector: View {
 }
 
 struct NodeEditor: View {
+    private enum ParentSelection: Hashable {
+        case unbound
+        case node(UUID)
+    }
+
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focusName: Bool
     @State var node: WorkspaceNode
@@ -139,6 +156,16 @@ struct NodeEditor: View {
     private var name: String { node.name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var possibleParents: [WorkspaceNode] {
         data.nodes.filter { data.canParent(node.id, to: $0.id) }
+    }
+    private var parentSelection: Binding<ParentSelection> {
+        Binding {
+            node.parentID.map(ParentSelection.node) ?? .unbound
+        } set: { selection in
+            switch selection {
+            case .unbound: node.parentID = nil
+            case .node(let id): node.parentID = id
+            }
+        }
     }
 
     var body: some View {
@@ -156,10 +183,10 @@ struct NodeEditor: View {
             }
             if node.kind == .event {
                 FieldLabel(title: "上级") {
-                    Picker("上级", selection: $node.parentID) {
-                        Text("无上级 · 自由事件").tag(UUID?.none)
+                    Picker("上级", selection: parentSelection) {
+                        Text("无上级 · 自由事件").tag(ParentSelection.unbound)
                         ForEach(possibleParents) { item in
-                            Text("\(item.kind.title) · \(item.name)").tag(Optional(item.id))
+                            Text("\(item.kind.title) · \(item.name)").tag(ParentSelection.node(item.id))
                         }
                     }
                     .labelsHidden()
