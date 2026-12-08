@@ -10,7 +10,8 @@ struct WorkspaceChecks {
         checks.testCycleIsRejectedAndDeletingParentKeepsChildRecords()
         checks.testLocalReloadAndClearingExamplesPreserveUserRecords()
         checks.testDetachingAnEventPreservesItsSubtreeAndRecords()
-        print("5 workspace checks passed.")
+        checks.testSelectingAndMovingSeveralNodes()
+        print("6 workspace checks passed.")
     }
 
     private func expect(_ condition: Bool, line: UInt = #line) {
@@ -90,7 +91,7 @@ struct WorkspaceChecks {
         let today = Date()
         let record = Execution(eventID: event.id, date: today, detail: "my record")
         store.saveExecution(record)
-        store.moveNode(event.id, to: CGPoint(x: -400, y: 440))
+        store.moveNodes([event.id], by: CGSize(width: -400 - event.x, height: 440 - event.y))
         store.change {
             _ = $0.setFocus(event.id, on: today)
             $0.removeExamples()
@@ -138,6 +139,33 @@ struct WorkspaceChecks {
         expect(loaded.data.records(for: event.id) == [record])
         expect(loaded.data.records(on: today) == [record])
         expect(loaded.data.focus(on: today) == [event.id])
+    }
+
+    @MainActor
+    func testSelectingAndMovingSeveralNodes() {
+        let url = FileManager.default.temporaryDirectory
+            .appending(path: UUID().uuidString)
+            .appending(path: "workspace.json")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = WorkspaceStore(url: url)
+        let goal = WorkspaceNode(kind: .goal, name: "goal", detail: "", color: .blue, x: -100, y: -25)
+        var event = makeEvent("event", parent: goal.id)
+        event.x = 150
+        let other = WorkspaceNode(kind: .event, name: "other", detail: "", color: .green, x: 160, y: 80)
+        store.change { $0 = WorkspaceData(nodes: [goal, event, other]) }
+
+        let selection = store.data.nodeIDs(intersecting: CGRect(x: 10, y: -15, width: 170, height: 76))
+        expect(selection == [goal.id, event.id])
+        expect(store.data.nodeIDs(intersecting: CGRect(x: 10, y: -15, width: 170, height: 0)).isEmpty)
+        expect(store.data.nodeIDs(intersecting: CGRect(x: 10, y: -15, width: 170, height: 95)) == selection)
+        store.moveNodes(selection, by: CGSize(width: 40, height: -10))
+
+        let loaded = WorkspaceStore(url: url)
+        expect(loaded.issue == nil)
+        expect(loaded.data.node(goal.id)?.canvasFrame.origin == CGPoint(x: -60, y: -35))
+        expect(loaded.data.node(event.id)?.canvasFrame.origin == CGPoint(x: 190, y: -10))
+        expect(loaded.data.node(event.id)?.parentID == goal.id)
+        expect(loaded.data.node(other.id) == other)
     }
 
     private func makeEvent(_ name: String, parent: UUID? = nil) -> WorkspaceNode {

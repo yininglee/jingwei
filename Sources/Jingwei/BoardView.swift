@@ -3,13 +3,15 @@ import AppKit
 
 struct BoardView<MenuContent: View>: View {
     let data: WorkspaceData
-    let selectedID: UUID?
+    let selectedIDs: Set<UUID>
+    let inspectorVisible: Bool
     let choosingFocus: Bool
     let today: Date
     @Binding var scrollToNode: UUID?
     @Binding var newPoint: CGPoint
-    let select: (UUID?) -> Void
-    let move: (UUID, CGPoint) -> Void
+    let select: (UUID) -> Void
+    let setSelection: (Set<UUID>) -> Void
+    let move: (Set<UUID>, CGSize) -> Void
     let openRecord: (Execution) -> Void
     let showMenu: (WorkspaceNode) -> MenuContent
     let cancelPicking: () -> Void
@@ -20,33 +22,52 @@ struct BoardView<MenuContent: View>: View {
     @State private var origin: CGPoint = .zero
     @State private var initialized = false
     @State private var hand = false
-    @State private var movingID: UUID?
-    @State private var delta: CGSize = .zero
-    @GestureState private var canvasTranslation = CGSize.zero
+    @GestureState private var backgroundDrag: DragGesture.Value?
+    @GestureState private var nodeDrag: NodeDrag?
+
+    private struct NodeDrag {
+        let source: UUID
+        let translation: CGSize
+    }
+
+    private var pansBackground: Bool { hand || choosingFocus }
+
+    private var movingIDs: Set<UUID> {
+        guard !hand, let nodeDrag else { return [] }
+        return dragGroup(from: nodeDrag.source)
+    }
 
     private var offset: CGPoint {
-        CGPoint(x: origin.x + canvasTranslation.width, y: origin.y + canvasTranslation.height)
+        let backgroundPan = pansBackground ? backgroundDrag?.translation ?? .zero : .zero
+        let handPan = hand ? nodeDrag?.translation ?? .zero : .zero
+        return CGPoint(x: origin.x + backgroundPan.width + handPan.width,
+                       y: origin.y + backgroundPan.height + handPan.height)
     }
 
     var body: some View {
         GeometryReader { geo in
+            let marquee = pansBackground ? nil : backgroundDrag.map { selectionRect(for: $0, in: geo.size) }
+            let highlightedIDs = marquee.map(nodes(in:)) ?? selectedIDs
             ZStack(alignment: .topLeading) {
                 grid
                     .contentShape(Rectangle())
-                    .gesture(
-                        DragGesture(minimumDistance: 3)
-                            .updating($canvasTranslation) { value, state, _ in state = value.translation }
-                            .onEnded { value in
-                                origin.x += value.translation.width
-                                origin.y += value.translation.height
-                            }
-                    )
-                    .onTapGesture { select(nil) }
+                    .gesture(backgroundGesture(in: geo.size))
+                    .onTapGesture {
+                        if !choosingFocus { setSelection([]) }
+                    }
                     .accessibilityHidden(true)
-                connections
+                connections(highlightedIDs)
                     .allowsHitTesting(false)
                 ForEach(data.nodes) { node in
-                    card(node)
+                    card(node, selected: highlightedIDs.contains(node.id))
+                }
+                if let marquee, !marquee.isEmpty {
+                    Path(marquee)
+                        .fill(Theme.blue.opacity(0.10))
+                        .overlay { Path(marquee).stroke(Theme.blue, lineWidth: 1) }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .zIndex(3)
                 }
                 if data.nodes.isEmpty {
                     VStack(spacing: 12) {
@@ -59,7 +80,7 @@ struct BoardView<MenuContent: View>: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
                 ScrollCapture { event, location in
-                    if selectedID != nil && !choosingFocus && location.x > geo.size.width - 305
+                    if inspectorVisible && location.x > geo.size.width - 305
                         && location.y > 88 && location.y < geo.size.height - 70 {
                         return false
                     }
@@ -76,7 +97,7 @@ struct BoardView<MenuContent: View>: View {
                 .allowsHitTesting(false)
             }
             .coordinateSpace(name: "board")
-            .overlay(alignment: .topTrailing) { boardIndicator }
+            .overlay(alignment: .topTrailing) { boardIndicator(selectedCount: highlightedIDs.count) }
             .overlay(alignment: .bottomLeading) {
                 HStack(spacing: 10) {
                     toolbar(in: geo.size)
@@ -105,10 +126,11 @@ struct BoardView<MenuContent: View>: View {
                 guard let node = data.node(id) else { return }
                 let x = node.x * scale + origin.x
                 let y = node.y * scale + origin.y
-                let safeWidth = geo.size.width - (selectedID == nil ? 20 : 305)
-                if x < 18 || y < 82 || x + width(node) * scale > safeWidth || y + height(node) * scale > geo.size.height - 66 {
+                let frame = node.canvasFrame
+                let safeWidth = geo.size.width - (inspectorVisible ? 305 : 20)
+                if x < 18 || y < 82 || x + frame.width * scale > safeWidth || y + frame.height * scale > geo.size.height - 66 {
                     origin = CGPoint(
-                        x: max(26, safeWidth / 2 - width(node) * scale / 2) - node.x * scale,
+                        x: max(26, safeWidth / 2 - frame.width * scale / 2) - node.x * scale,
                         y: max(96, geo.size.height * 0.37) - node.y * scale
                     )
                 }
@@ -118,7 +140,41 @@ struct BoardView<MenuContent: View>: View {
         .background(Theme.paper)
     }
 
-    private var boardIndicator: some View {
+    private func backgroundGesture(in viewport: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 3, coordinateSpace: .named("board"))
+            .updating($backgroundDrag) { value, state, _ in state = value }
+            .onEnded { value in
+                if pansBackground {
+                    pan(by: value.translation)
+                } else {
+                    setSelection(nodes(in: selectionRect(for: value, in: viewport)))
+                }
+            }
+    }
+
+    private func selectionRect(for drag: DragGesture.Value, in viewport: CGSize) -> CGRect {
+        CGRect(origin: drag.startLocation, size: drag.translation)
+            .standardized
+            .intersection(CGRect(origin: .zero, size: viewport))
+    }
+
+    private func nodes(in screenRect: CGRect) -> Set<UUID> {
+        guard !screenRect.isEmpty else { return [] }
+        let canvasRect = CGRect(x: (screenRect.minX - origin.x) / scale, y: (screenRect.minY - origin.y) / scale,
+                                width: screenRect.width / scale, height: screenRect.height / scale)
+        return data.nodeIDs(intersecting: canvasRect)
+    }
+
+    private func pan(by translation: CGSize) {
+        origin.x += translation.width
+        origin.y += translation.height
+    }
+
+    private func dragGroup(from id: UUID) -> Set<UUID> {
+        selectedIDs.contains(id) ? selectedIDs : [id]
+    }
+
+    private func boardIndicator(selectedCount: Int) -> some View {
         Group {
             if choosingFocus {
                 HStack(spacing: 8) {
@@ -132,6 +188,13 @@ struct BoardView<MenuContent: View>: View {
                 .padding(.trailing, 3)
                 .frame(height: 32)
                 .framedSurface(NodeColor.blue.tint, border: NodeColor.blue.border)
+            } else if selectedCount > 0 && !inspectorVisible {
+                Label("已选中 \(selectedCount) 个节点", systemImage: "rectangle.dashed")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.blue)
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .framedSurface(NodeColor.blue.tint, border: NodeColor.blue.border)
             } else {
                 HStack(spacing: 13) {
                     legend("目标", icon: "scope", color: Theme.blue)
@@ -172,17 +235,18 @@ struct BoardView<MenuContent: View>: View {
         }
     }
 
-    private var connections: some View {
+    private func connections(_ highlightedIDs: Set<UUID>) -> some View {
         Canvas { context, _ in
             for child in data.nodes {
                 guard let parent = data.node(child.parentID) else { continue }
                 let parentPoint = screenPoint(parent)
                 let childPoint = screenPoint(child)
-                let start = CGPoint(x: parentPoint.x + width(parent) * scale, y: parentPoint.y + height(parent) * scale / 2)
-                let end = CGPoint(x: childPoint.x, y: childPoint.y + height(child) * scale / 2)
+                let parentFrame = parent.canvasFrame
+                let start = CGPoint(x: parentPoint.x + parentFrame.width * scale, y: parentPoint.y + parentFrame.height * scale / 2)
+                let end = CGPoint(x: childPoint.x, y: childPoint.y + child.canvasFrame.height * scale / 2)
                 let handle = max(21, abs(end.x - start.x) * 0.48)
                 let color = data.color(for: child)
-                let focused = selectedID == child.id || selectedID == parent.id
+                let focused = highlightedIDs.contains(child.id) || highlightedIDs.contains(parent.id)
                 var edge = Path()
                 edge.move(to: start)
                 edge.addCurve(to: end, control1: CGPoint(x: start.x + handle, y: start.y),
@@ -197,9 +261,8 @@ struct BoardView<MenuContent: View>: View {
         }
     }
 
-    private func card(_ node: WorkspaceNode) -> some View {
+    private func card(_ node: WorkspaceNode, selected: Bool) -> some View {
         let color = data.color(for: node)
-        let selected = selectedID == node.id
         let focus = data.focus(on: today).contains(node.id)
         let records = node.kind == .event ? data.records(for: node.id) : []
         let children = data.nodes.filter { $0.parentID == node.id }.count
@@ -208,7 +271,7 @@ struct BoardView<MenuContent: View>: View {
             node: node, color: color, selected: selected, inFocus: focus, childCount: children,
             records: records, choose: { select(node.id) }, openRecord: openRecord, menu: { showMenu(node) }
         )
-        .frame(width: width(node), height: height(node))
+        .frame(width: node.canvasFrame.width, height: node.canvasFrame.height)
         .overlay {
             if choosingFocus && node.kind == .event && !focus {
                 Button { select(node.id) } label: {
@@ -223,32 +286,28 @@ struct BoardView<MenuContent: View>: View {
         .contextMenu { showMenu(node) }
         .gesture(
             DragGesture(minimumDistance: 4, coordinateSpace: .named("board"))
-                .onChanged { value in
+                .updating($nodeDrag) { value, state, _ in
                     guard !choosingFocus else { return }
-                    movingID = node.id
-                    delta = value.translation
+                    state = NodeDrag(source: node.id, translation: value.translation)
                 }
                 .onEnded { value in
-                    guard movingID == node.id else { return }
+                    guard !choosingFocus else { return }
                     if hand {
-                        origin.x += value.translation.width
-                        origin.y += value.translation.height
+                        pan(by: value.translation)
                     } else {
-                        move(node.id, CGPoint(x: node.x + value.translation.width / scale,
-                                              y: node.y + value.translation.height / scale))
+                        move(dragGroup(from: node.id), CGSize(width: value.translation.width / scale,
+                                                              height: value.translation.height / scale))
                     }
-                    movingID = nil
-                    delta = .zero
                 }
         )
         .scaleEffect(scale, anchor: .topLeading)
         .offset(x: at.x, y: at.y)
-        .zIndex(movingID == node.id ? 2 : 1)
+        .zIndex(nodeDrag?.source == node.id || movingIDs.contains(node.id) ? 2 : 1)
     }
 
     private func toolbar(in size: CGSize) -> some View {
         HStack(spacing: 3) {
-            IconButton(icon: "cursorarrow", label: "选择并拖动节点", active: !hand) { hand = false }
+            IconButton(icon: "cursorarrow", label: "选择节点，拖动空白处框选", active: !hand) { hand = false }
             IconButton(icon: "hand.raised", label: "拖动画布", active: hand) { hand = true }
             Rectangle().fill(Theme.line).frame(width: 1, height: 16).padding(.horizontal, 4)
             IconButton(icon: "minus", label: "缩小") { zoom(scale / 1.18, around: center(size)) }
@@ -299,8 +358,9 @@ struct BoardView<MenuContent: View>: View {
         let shift = CGPoint(x: (size.width - bounds.width * ratio) / 2, y: (size.height - bounds.height * ratio) / 2)
         return Canvas { context, _ in
             for node in data.nodes {
-                let rect = CGRect(x: (node.x - bounds.minX) * ratio + shift.x, y: (node.y - bounds.minY) * ratio + shift.y,
-                                  width: width(node) * ratio, height: height(node) * ratio)
+                let frame = node.canvasFrame
+                let rect = CGRect(x: (frame.minX - bounds.minX) * ratio + shift.x, y: (frame.minY - bounds.minY) * ratio + shift.y,
+                                  width: frame.width * ratio, height: frame.height * ratio)
                 context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(data.color(for: node).border))
             }
             let view = CGRect(x: (-origin.x / scale - bounds.minX) * ratio + shift.x,
@@ -325,18 +385,16 @@ struct BoardView<MenuContent: View>: View {
         .help("点击缩略图定位")
     }
 
-    private func width(_ node: WorkspaceNode) -> CGFloat { node.kind == .goal ? 196 : 192 }
-    private func height(_ node: WorkspaceNode) -> CGFloat { node.kind == .goal ? 92 : 72 }
-
     private func screenPoint(_ node: WorkspaceNode) -> CGPoint {
-        let translation = movingID == node.id || (hand && movingID != nil) ? delta : .zero
+        let translation = movingIDs.contains(node.id) ? nodeDrag?.translation ?? .zero : .zero
+        let offset = offset
         return CGPoint(x: node.x * scale + offset.x + translation.width,
                        y: node.y * scale + offset.y + translation.height)
     }
 
     private func nodeBounds() -> CGRect {
         data.nodes.reduce(CGRect.null) { bounds, node in
-            bounds.union(CGRect(x: node.x, y: node.y, width: width(node), height: height(node)))
+            bounds.union(node.canvasFrame)
         }
     }
 
@@ -464,6 +522,7 @@ private struct BoardCard<MenuContent: View>: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: choose)
         .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityAction { choose() }
         .onHover { hover = $0 }
     }

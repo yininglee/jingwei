@@ -32,6 +32,10 @@ struct WorkspaceNode: Codable, Identifiable, Equatable {
     var x: CGFloat
     var y: CGFloat
     var isExample = false
+
+    var canvasFrame: CGRect {
+        CGRect(x: x, y: y, width: kind == .goal ? 196 : 192, height: kind == .goal ? 92 : 72)
+    }
 }
 
 struct Execution: Codable, Identifiable, Equatable {
@@ -50,6 +54,11 @@ struct WorkspaceData: Codable {
     func node(_ id: UUID?) -> WorkspaceNode? {
         guard let id else { return nil }
         return nodes.first { $0.id == id }
+    }
+
+    func nodeIDs(intersecting region: CGRect) -> Set<UUID> {
+        guard !region.isEmpty else { return [] }
+        return Set(nodes.lazy.filter { !$0.canvasFrame.intersection(region).isEmpty }.map(\.id))
     }
 
     func ancestors(of id: UUID) -> [WorkspaceNode] {
@@ -209,11 +218,13 @@ final class WorkspaceStore: ObservableObject {
         saveNode(event)
     }
 
-    func moveNode(_ id: UUID, to point: CGPoint) {
-        guard let index = data.nodes.firstIndex(where: { $0.id == id }) else { return }
-        change {
-            $0.nodes[index].x = point.x
-            $0.nodes[index].y = point.y
+    func moveNodes(_ ids: Set<UUID>, by translation: CGSize) {
+        guard !ids.isEmpty, translation != .zero else { return }
+        change { data in
+            for index in data.nodes.indices where ids.contains(data.nodes[index].id) {
+                data.nodes[index].x += translation.width
+                data.nodes[index].y += translation.height
+            }
         }
     }
 

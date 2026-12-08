@@ -36,7 +36,8 @@ enum WorkspaceSheet: Identifiable {
 struct WorkspaceView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var store: WorkspaceStore
-    @State private var selectedID: UUID?
+    @State private var selectedIDs: Set<UUID> = []
+    @State private var inspectedID: UUID?
     @State private var choosingFocus = false
     @State private var sheet: WorkspaceSheet?
     @State private var deletingID: UUID?
@@ -73,14 +74,15 @@ struct WorkspaceView: View {
         .onExitCommand {
             createExpanded = false
             choosingFocus = false
-            selectedID = nil
+            setSelection([])
         }
         .sheet(item: $sheet, content: sheetContent)
         .confirmationDialog("删除\(store.data.node(deletingID)?.kind.title ?? "节点")？", isPresented: $confirmingDeletion, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
                 guard let id = deletingID else { return }
                 store.change { $0.removeNodes([id]) }
-                if selectedID == id { selectedID = nil }
+                selectedIDs.remove(id)
+                if inspectedID == id { inspectedID = nil }
                 deletingID = nil
             }
         } message: {
@@ -89,6 +91,10 @@ struct WorkspaceView: View {
         .confirmationDialog("清除示例数据？", isPresented: $clearingExamples, titleVisibility: .visible) {
             Button("清除示例", role: .destructive) {
                 store.change { $0.removeExamples() }
+                selectedIDs.formIntersection(store.data.nodes.map(\.id))
+                if let inspectedID, !selectedIDs.contains(inspectedID) {
+                    self.inspectedID = nil
+                }
             }
         } message: {
             Text("示例节点和示例执行记录将被移除。")
@@ -149,15 +155,18 @@ struct WorkspaceView: View {
     }
 
     private var board: some View {
-        BoardView(
+        let inspectedNode = choosingFocus ? nil : store.data.node(inspectedID)
+        return BoardView(
             data: store.data,
-            selectedID: selectedID,
+            selectedIDs: selectedIDs,
+            inspectorVisible: inspectedNode != nil,
             choosingFocus: choosingFocus,
             today: today,
             scrollToNode: $scrollToNode,
             newPoint: $newPoint,
             select: select,
-            move: store.moveNode,
+            setSelection: setSelection,
+            move: store.moveNodes,
             openRecord: { sheet = .execution($0, editing: false) },
             showMenu: nodeActions,
             cancelPicking: { choosingFocus = false },
@@ -170,12 +179,12 @@ struct WorkspaceView: View {
                 .padding(.leading, 25)
         }
         .overlay(alignment: .topTrailing) {
-            if let node = store.data.node(selectedID), !choosingFocus {
+            if let node = inspectedNode {
                 NodeInspector(
                     node: node,
                     data: store.data,
                     today: today,
-                    close: { selectedID = nil },
+                    close: { setSelection([]) },
                     edit: { sheet = .node(node, isNew: false) },
                     record: { newExecution(node.id) },
                     addFocus: { addFocus(node.id) },
@@ -229,7 +238,7 @@ struct WorkspaceView: View {
             NodeEditor(node: node, isNew: isNew, data: store.data) {
                 store.saveNode($0)
                 if isNew {
-                    selectedID = nil
+                    setSelection([])
                     scrollToNode = $0.id
                 }
             }
@@ -255,19 +264,23 @@ struct WorkspaceView: View {
         }
     }
 
-    private func select(_ id: UUID?) {
+    private func select(_ id: UUID) {
         if choosingFocus {
-            if let id, store.data.node(id)?.kind == .event { addFocus(id) }
-        } else if let id {
-            reveal(id)
+            if store.data.node(id)?.kind == .event { addFocus(id) }
         } else {
-            selectedID = nil
+            reveal(id)
         }
+    }
+
+    private func setSelection(_ ids: Set<UUID>) {
+        selectedIDs = ids
+        inspectedID = nil
     }
 
     private func reveal(_ id: UUID) {
         choosingFocus = false
-        selectedID = id
+        selectedIDs = [id]
+        inspectedID = id
         scrollToNode = id
     }
 
