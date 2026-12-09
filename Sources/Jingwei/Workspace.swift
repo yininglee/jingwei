@@ -46,12 +46,43 @@ struct Execution: Codable, Identifiable, Equatable {
     var isExample = false
 }
 
+struct CanvasNote: Codable, Identifiable, Equatable {
+    var id: UUID
+    var text: String
+    // Preserve the previous format so older app copies can still read the notes.
+    var x: CGFloat
+    var y: CGFloat
+    var isCollapsed: Bool
+
+    init(id: UUID = UUID(), text: String = "", x: CGFloat = 0, y: CGFloat = 0, isCollapsed: Bool = false) {
+        self.id = id
+        self.text = text
+        self.x = x
+        self.y = y
+        self.isCollapsed = isCollapsed
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, text, x, y, isCollapsed
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        text = try values.decode(String.self, forKey: .text)
+        x = try values.decode(CGFloat.self, forKey: .x)
+        y = try values.decode(CGFloat.self, forKey: .y)
+        isCollapsed = try values.decodeIfPresent(Bool.self, forKey: .isCollapsed) ?? false
+    }
+}
+
 struct WorkspaceData: Codable {
     static let focusLimit = 3
 
     var nodes: [WorkspaceNode]
     var executions: [Execution]
     var focusByDay: [String: [UUID]]
+    var notes: [CanvasNote] = []
     private var pinnedFocusIDs: [UUID]
 
     init(nodes: [WorkspaceNode] = [], executions: [Execution] = [], focusByDay: [String: [UUID]] = [:]) {
@@ -62,7 +93,7 @@ struct WorkspaceData: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case nodes, executions, focusByDay, pinnedFocusIDs
+        case nodes, executions, focusByDay, pinnedFocusIDs, notes
     }
 
     init(from decoder: Decoder) throws {
@@ -71,6 +102,7 @@ struct WorkspaceData: Codable {
         executions = try values.decode([Execution].self, forKey: .executions)
         focusByDay = try values.decode([String: [UUID]].self, forKey: .focusByDay)
         pinnedFocusIDs = try values.decodeIfPresent([UUID].self, forKey: .pinnedFocusIDs) ?? []
+        notes = try values.decodeIfPresent([CanvasNote].self, forKey: .notes) ?? []
     }
 
     func node(_ id: UUID?) -> WorkspaceNode? {
@@ -289,6 +321,18 @@ final class WorkspaceStore: ObservableObject {
                 data.nodes[index].y += translation.height
             }
         }
+    }
+
+    func editNote(_ id: UUID, text: String) {
+        guard let index = data.notes.firstIndex(where: { $0.id == id }),
+              data.notes[index].text != text else { return }
+        change { $0.notes[index].text = text }
+    }
+
+    func setNoteCollapsed(_ id: UUID, collapsed: Bool) {
+        guard let index = data.notes.firstIndex(where: { $0.id == id }),
+              data.notes[index].isCollapsed != collapsed else { return }
+        change { $0.notes[index].isCollapsed = collapsed }
     }
 
     func saveExecution(_ execution: Execution) {

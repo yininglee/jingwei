@@ -13,7 +13,8 @@ struct WorkspaceChecks {
         checks.testLocalReloadAndClearingExamplesPreserveUserRecords()
         checks.testDetachingAnEventPreservesItsSubtreeAndRecords()
         checks.testSelectingAndMovingSeveralNodes()
-        print("8 workspace checks passed.")
+        checks.testCanvasNoteSurvivesEditsAndReload()
+        print("9 workspace checks passed.")
     }
 
     private func expect(_ condition: Bool, line: UInt = #line) {
@@ -96,6 +97,7 @@ struct WorkspaceChecks {
         try JSONEncoder().encode(legacy).write(to: url)
         let store = WorkspaceStore(url: url)
         expect(store.issue == nil)
+        expect(store.data.notes.isEmpty)
         expect(store.data.focus(on: day) == [temporary.id, saved.id])
         expect(!store.data.isFocusPinned(saved.id))
 
@@ -257,6 +259,38 @@ struct WorkspaceChecks {
         expect(loaded.data.node(event.id)?.canvasFrame.origin == CGPoint(x: 190, y: -10))
         expect(loaded.data.node(event.id)?.parentID == goal.id)
         expect(loaded.data.node(other.id) == other)
+    }
+
+    @MainActor
+    func testCanvasNoteSurvivesEditsAndReload() {
+        let url = FileManager.default.temporaryDirectory
+            .appending(path: UUID().uuidString)
+            .appending(path: "workspace.json")
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = WorkspaceStore(url: url)
+        let legacyNote = Data("""
+        {"id":"00000000-0000-0000-0000-000000000001","text":"","x":-40,"y":110}
+        """.utf8)
+        let note = require(try? JSONDecoder().decode(CanvasNote.self, from: legacyNote))
+        expect(!note.isCollapsed)
+        expect(store.change { $0.notes.append(note) })
+        store.editNote(note.id, text: "随手记\n下一步")
+        store.setNoteCollapsed(note.id, collapsed: true)
+
+        let loaded = WorkspaceStore(url: url)
+        let saved = require(loaded.data.notes.first)
+        expect(saved.id == note.id)
+        expect(saved.text == "随手记\n下一步")
+        expect(saved.isCollapsed)
+        expect(saved.x == note.x && saved.y == note.y)
+        expect(loaded.data.nodes == store.data.nodes)
+        expect(loaded.data.executions == store.data.executions)
+        loaded.setNoteCollapsed(note.id, collapsed: false)
+        let expanded = require(WorkspaceStore(url: url).data.notes.first)
+        expect(!expanded.isCollapsed)
+        expect(expanded.text == saved.text)
+        expect(loaded.change { $0.notes.removeAll { $0.id == note.id } })
+        expect(WorkspaceStore(url: url).data.notes.isEmpty)
     }
 
     private func makeEvent(_ name: String, parent: UUID? = nil) -> WorkspaceNode {

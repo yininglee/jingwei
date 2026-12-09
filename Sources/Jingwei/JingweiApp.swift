@@ -45,6 +45,7 @@ struct WorkspaceView: View {
     @State private var clearingExamples = false
     @State private var today = Date()
     @State private var scrollToNode: UUID?
+    @State private var newNoteID: UUID?
     @State private var createExpanded = false
     @State private var newPoint = CGPoint(x: 66, y: 114)
 
@@ -118,7 +119,7 @@ struct WorkspaceView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("新建")
-                .accessibilityHint("展开新建目标和新建事件")
+                .accessibilityHint("展开新建目标、事件和便签")
 
                 VStack(alignment: .leading, spacing: 4) {
                     Button { create(.goal) } label: {
@@ -135,6 +136,12 @@ struct WorkspaceView: View {
                     }
                     .buttonStyle(ActionStyle())
                     .keyboardShortcut("n", modifiers: .command)
+                    Button(action: createNote) {
+                        Label("新建便签", systemImage: "note.text")
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(width: 80, alignment: .leading)
+                    }
+                    .buttonStyle(ActionStyle())
                 }
                 .fixedSize()
                 .frame(width: createExpanded ? nil : 0, height: createExpanded ? nil : 0, alignment: .topLeading)
@@ -164,10 +171,14 @@ struct WorkspaceView: View {
             choosingFocus: choosingFocus,
             today: today,
             scrollToNode: $scrollToNode,
+            newNoteID: $newNoteID,
             newPoint: $newPoint,
             select: select,
             setSelection: setSelection,
             move: store.moveNodes,
+            editNote: store.editNote,
+            setNoteCollapsed: store.setNoteCollapsed,
+            removeNote: { id in store.change { $0.notes.removeAll { $0.id == id } } },
             openRecord: { sheet = .execution($0, editing: false) },
             showMenu: nodeActions,
             cancelPicking: { choosingFocus = false },
@@ -196,7 +207,7 @@ struct WorkspaceView: View {
                     openRecord: { sheet = .execution($0, editing: false) }
                 )
                 .padding(.top, 88)
-                .padding(.trailing, 18)
+                .padding(.trailing, CanvasNotesLayout.inspectorTrailing(hasNotes: !store.data.notes.isEmpty))
                 .padding(.bottom, 70)
             }
         }
@@ -304,6 +315,16 @@ struct WorkspaceView: View {
 
     private func removeFocus(_ id: UUID) {
         store.change { $0.removeFocus(id, on: today) }
+    }
+
+    private func createNote() {
+        createExpanded = false
+        choosingFocus = false
+        setSelection([])
+
+        let note = CanvasNote()
+        store.change { $0.notes.append(note) }
+        newNoteID = note.id
     }
 
     private func create(_ kind: NodeKind, parentID: UUID? = nil) {

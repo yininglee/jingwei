@@ -8,10 +8,14 @@ struct BoardView<MenuContent: View>: View {
     let choosingFocus: Bool
     let today: Date
     @Binding var scrollToNode: UUID?
+    @Binding var newNoteID: UUID?
     @Binding var newPoint: CGPoint
     let select: (UUID) -> Void
     let setSelection: (Set<UUID>) -> Void
     let move: (Set<UUID>, CGSize) -> Void
+    let editNote: (UUID, String) -> Void
+    let setNoteCollapsed: (UUID, Bool) -> Void
+    let removeNote: (UUID) -> Void
     let openRecord: (Execution) -> Void
     let showMenu: (WorkspaceNode) -> MenuContent
     let cancelPicking: () -> Void
@@ -27,6 +31,7 @@ struct BoardView<MenuContent: View>: View {
     @State private var nodeDragTool: Tool?
     @GestureState private var backgroundDrag: DragGesture.Value?
     @GestureState private var nodeDrag: NodeDrag?
+    @FocusState private var focusedNoteID: UUID?
 
     private enum Tool {
         case select, hand
@@ -40,6 +45,7 @@ struct BoardView<MenuContent: View>: View {
     private var activeTool: Tool { spaceHeld ? .hand : selectedTool }
     private var toolForNodeDrag: Tool { nodeDragTool ?? activeTool }
     private var pansBackground: Bool { activeTool == .hand || choosingFocus }
+    private var isEmpty: Bool { data.nodes.isEmpty && data.notes.isEmpty }
 
     private var movingIDs: Set<UUID> {
         guard toolForNodeDrag == .select, let nodeDrag else { return [] }
@@ -58,11 +64,14 @@ struct BoardView<MenuContent: View>: View {
             let marquee = backgroundDragPans == false ? backgroundDrag.map { selectionRect(for: $0, in: geo.size) } : nil
             let highlightedIDs = marquee.map(nodes(in:)) ?? selectedIDs
             let focusIDs = Set(data.focus(on: today))
+            let notesFrame = CanvasNotesLayout.frame(notes: data.notes, in: geo.size)
+            let inspectorRight = geo.size.width - CanvasNotesLayout.inspectorTrailing(hasNotes: !data.notes.isEmpty)
             ZStack(alignment: .topLeading) {
                 grid
                     .contentShape(Rectangle())
                     .gesture(backgroundGesture(in: geo.size))
                     .onTapGesture {
+                        focusedNoteID = nil
                         if !choosingFocus && !spaceHeld { setSelection([]) }
                     }
                     .accessibilityHidden(true)
@@ -79,7 +88,7 @@ struct BoardView<MenuContent: View>: View {
                         .accessibilityHidden(true)
                         .zIndex(3)
                 }
-                if data.nodes.isEmpty {
+                if isEmpty {
                     VStack(spacing: 12) {
                         KindBadge(icon: "scope", color: .blue, size: 42)
                         Text("画布上还没有目标或事件")
@@ -90,7 +99,7 @@ struct BoardView<MenuContent: View>: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
                 BoardInputMonitor { event, location in
-                    if inspectorVisible && location.x > geo.size.width - 305
+                    if inspectorVisible && location.x > inspectorRight - 286 && location.x < inspectorRight
                         && location.y > 88 && location.y < geo.size.height - 70 {
                         return false
                     }
@@ -99,6 +108,9 @@ struct BoardView<MenuContent: View>: View {
                     } else if event.modifierFlags.contains(.command) {
                         zoom(scale * exp(event.scrollingDeltaY * 0.012), around: location)
                     } else {
+                        if !choosingFocus && notesFrame.contains(location) {
+                            return false
+                        }
                         origin.x += event.scrollingDeltaX
                         origin.y += event.scrollingDeltaY
                     }
@@ -110,6 +122,13 @@ struct BoardView<MenuContent: View>: View {
             }
             .coordinateSpace(name: "board")
             .overlay(alignment: .topTrailing) { boardIndicator(selectedCount: highlightedIDs.count) }
+            .overlay(alignment: .topTrailing) {
+                if !data.notes.isEmpty {
+                    fixedNotes(in: notesFrame.size)
+                        .padding(.top, CanvasNotesLayout.top)
+                        .padding(.trailing, CanvasNotesLayout.trailing)
+                }
+            }
             .overlay(alignment: .bottomLeading) {
                 HStack(spacing: 10) {
                     toolbar(in: geo.size)
@@ -142,16 +161,8 @@ struct BoardView<MenuContent: View>: View {
             }
             .onChange(of: scrollToNode) { _, id in
                 guard let node = data.node(id) else { return }
-                let x = node.x * scale + origin.x
-                let y = node.y * scale + origin.y
-                let frame = node.canvasFrame
-                let safeWidth = geo.size.width - (inspectorVisible ? 305 : 20)
-                if x < 18 || y < 82 || x + frame.width * scale > safeWidth || y + frame.height * scale > geo.size.height - 66 {
-                    origin = CGPoint(
-                        x: max(26, safeWidth / 2 - frame.width * scale / 2) - node.x * scale,
-                        y: max(96, geo.size.height * 0.37) - node.y * scale
-                    )
-                }
+                focusedNoteID = nil
+                reveal(node.canvasFrame, in: geo.size)
                 scrollToNode = nil
             }
         }
@@ -330,6 +341,34 @@ struct BoardView<MenuContent: View>: View {
         .zIndex(nodeDrag?.source == node.id || movingIDs.contains(node.id) ? 2 : 1)
     }
 
+    private func fixedNotes(in size: CGSize) -> some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(spacing: CanvasNotesLayout.spacing) {
+                    ForEach(data.notes) { note in
+                        CanvasNoteCard(
+                            id: note.id,
+                            text: Binding(get: { note.text }, set: { editNote(note.id, $0) }),
+                            isCollapsed: note.isCollapsed,
+                            focus: $focusedNoteID,
+                            toggleCollapsed: { setNoteCollapsed(note.id, !note.isCollapsed) },
+                            remove: { removeNote(note.id) }
+                        )
+                        .id(note.id)
+                    }
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .onChange(of: newNoteID, initial: true) { _, id in
+                guard let id else { return }
+                scroll.scrollTo(id, anchor: .bottom)
+                focusedNoteID = id
+                newNoteID = nil
+            }
+        }
+        .allowsHitTesting(!choosingFocus)
+    }
+
     private func toolbar(in size: CGSize) -> some View {
         HStack(spacing: 3) {
             IconButton(icon: "cursorarrow", label: "选择节点，拖动空白处框选", active: activeTool == .select) {
@@ -422,9 +461,7 @@ struct BoardView<MenuContent: View>: View {
     }
 
     private func nodeBounds() -> CGRect {
-        data.nodes.reduce(CGRect.null) { bounds, node in
-            bounds.union(node.canvasFrame)
-        }
+        data.nodes.reduce(CGRect.null) { $0.union($1.canvasFrame) }
     }
 
     private func center(_ size: CGSize) -> CGPoint {
@@ -448,6 +485,19 @@ struct BoardView<MenuContent: View>: View {
         let ratio = newScale / scale
         origin = CGPoint(x: anchor.x + (origin.x - anchor.x) * ratio, y: anchor.y + (origin.y - anchor.y) * ratio)
         scale = newScale
+    }
+
+    private func reveal(_ frame: CGRect, in viewport: CGSize) {
+        let visibleFrame = CGRect(x: frame.minX * scale + origin.x, y: frame.minY * scale + origin.y,
+                                  width: frame.width * scale, height: frame.height * scale)
+        let reserve = CanvasNotesLayout.inspectorTrailing(hasNotes: !data.notes.isEmpty)
+        let safeWidth = viewport.width - (inspectorVisible ? 286 + reserve : max(20, reserve))
+        guard visibleFrame.minX < 18 || visibleFrame.minY < 82 || visibleFrame.maxX > safeWidth
+            || visibleFrame.maxY > viewport.height - 66 else { return }
+        origin = CGPoint(
+            x: max(26, (safeWidth - visibleFrame.width) / 2) - frame.minX * scale,
+            y: max(96, min(viewport.height * 0.37, viewport.height - 66 - visibleFrame.height)) - frame.minY * scale
+        )
     }
 
     private func updateNewPoint(_ viewport: CGSize) {
