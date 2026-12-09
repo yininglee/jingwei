@@ -47,9 +47,31 @@ struct Execution: Codable, Identifiable, Equatable {
 }
 
 struct WorkspaceData: Codable {
-    var nodes: [WorkspaceNode] = []
-    var executions: [Execution] = []
-    var focusByDay: [String: [UUID]] = [:]
+    static let focusLimit = 3
+
+    var nodes: [WorkspaceNode]
+    var executions: [Execution]
+    var focusByDay: [String: [UUID]]
+    private var pinnedFocusIDs: [UUID]
+
+    init(nodes: [WorkspaceNode] = [], executions: [Execution] = [], focusByDay: [String: [UUID]] = [:]) {
+        self.nodes = nodes
+        self.executions = executions
+        self.focusByDay = focusByDay
+        pinnedFocusIDs = []
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case nodes, executions, focusByDay, pinnedFocusIDs
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        nodes = try values.decode([WorkspaceNode].self, forKey: .nodes)
+        executions = try values.decode([Execution].self, forKey: .executions)
+        focusByDay = try values.decode([String: [UUID]].self, forKey: .focusByDay)
+        pinnedFocusIDs = try values.decodeIfPresent([UUID].self, forKey: .pinnedFocusIDs) ?? []
+    }
 
     func node(_ id: UUID?) -> WorkspaceNode? {
         guard let id else { return nil }
@@ -94,19 +116,59 @@ struct WorkspaceData: Codable {
     }
 
     func focus(on day: Date) -> [UUID] {
-        Array((focusByDay[dayKey(day)] ?? []).filter { node($0)?.kind == .event }.prefix(2))
+        var result: [UUID] = []
+        let dailyIDs = focusByDay[dayKey(day)] ?? []
+        for id in pinnedFocusIDs + dailyIDs where !result.contains(id) && node(id)?.kind == .event {
+            result.append(id)
+            if result.count == Self.focusLimit { break }
+        }
+        return result
+    }
+
+    func isFocusPinned(_ id: UUID) -> Bool {
+        pinnedFocusIDs.contains(id)
+    }
+
+    func pendingFocus(on day: Date) -> [UUID] {
+        let planned = focus(on: day)
+        guard !planned.isEmpty else { return [] }
+
+        var recorded: Set<UUID> = []
+        for entry in records(on: day) {
+            recorded.insert(entry.eventID)
+            recorded.formUnion(ancestors(of: entry.eventID).map(\.id))
+        }
+        return planned.filter { !recorded.contains($0) }
     }
 
     mutating func setFocus(_ id: UUID, on day: Date) -> Bool {
         guard node(id)?.kind == .event else { return false }
         let existing = focus(on: day)
-        guard !existing.contains(id), existing.count < 2 else { return false }
-        focusByDay[dayKey(day)] = existing + [id]
+        guard !existing.contains(id), existing.count < Self.focusLimit else { return false }
+        focusByDay[dayKey(day), default: []].append(id)
+        return true
+    }
+
+    mutating func setFocusPinned(_ pinned: Bool, for id: UUID, on day: Date) -> Bool {
+        guard node(id)?.kind == .event, isFocusPinned(id) != pinned else { return false }
+
+        if pinned {
+            let existing = focus(on: day)
+            guard existing.contains(id) || existing.count < Self.focusLimit else { return false }
+            pinnedFocusIDs.append(id)
+        } else {
+            pinnedFocusIDs.removeAll { $0 == id }
+            let key = dayKey(day)
+            if focusByDay[key]?.contains(id) != true {
+                focusByDay[key, default: []].append(id)
+            }
+        }
         return true
     }
 
     mutating func removeFocus(_ id: UUID, on day: Date) {
-        focusByDay[dayKey(day)] = focus(on: day).filter { $0 != id }
+        pinnedFocusIDs.removeAll { $0 == id }
+        focusByDay[dayKey(day)]?.removeAll { $0 == id }
     }
 
     mutating func removeNodes(_ ids: Set<UUID>) {
@@ -115,6 +177,7 @@ struct WorkspaceData: Codable {
             nodes[index].parentID = nil
         }
         executions.removeAll { ids.contains($0.eventID) }
+        pinnedFocusIDs.removeAll { ids.contains($0) }
         focusByDay = focusByDay.mapValues { $0.filter { !ids.contains($0) } }
     }
 

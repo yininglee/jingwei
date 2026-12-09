@@ -81,11 +81,15 @@ struct NodeInspector: View {
                 HStack(spacing: 6) {
                     Button(action: record) { Label("记录执行", systemImage: "plus") }
                         .buttonStyle(ActionStyle(prominent: true))
-                    if data.focus(on: today).contains(node.id) {
+                    if data.isFocusPinned(node.id) {
+                        Label("已固定", systemImage: "pin.fill")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.blue)
+                    } else if data.focus(on: today).contains(node.id) {
                         Label("已加入今日", systemImage: "checkmark")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(Theme.green)
-                    } else if data.focus(on: today).count < 2 {
+                    } else if data.focus(on: today).count < WorkspaceData.focusLimit {
                         Button("加入今日", action: addFocus).buttonStyle(ActionStyle())
                     }
                 }

@@ -21,45 +21,55 @@ struct BoardView<MenuContent: View>: View {
     @State private var scale: CGFloat = 1
     @State private var origin: CGPoint = .zero
     @State private var initialized = false
-    @State private var hand = false
+    @State private var selectedTool: Tool = .select
+    @State private var spaceHeld = false
+    @State private var backgroundDragPans: Bool?
+    @State private var nodeDragTool: Tool?
     @GestureState private var backgroundDrag: DragGesture.Value?
     @GestureState private var nodeDrag: NodeDrag?
+
+    private enum Tool {
+        case select, hand
+    }
 
     private struct NodeDrag {
         let source: UUID
         let translation: CGSize
     }
 
-    private var pansBackground: Bool { hand || choosingFocus }
+    private var activeTool: Tool { spaceHeld ? .hand : selectedTool }
+    private var toolForNodeDrag: Tool { nodeDragTool ?? activeTool }
+    private var pansBackground: Bool { activeTool == .hand || choosingFocus }
 
     private var movingIDs: Set<UUID> {
-        guard !hand, let nodeDrag else { return [] }
+        guard toolForNodeDrag == .select, let nodeDrag else { return [] }
         return dragGroup(from: nodeDrag.source)
     }
 
     private var offset: CGPoint {
-        let backgroundPan = pansBackground ? backgroundDrag?.translation ?? .zero : .zero
-        let handPan = hand ? nodeDrag?.translation ?? .zero : .zero
+        let backgroundPan = backgroundDragPans == true ? backgroundDrag?.translation ?? .zero : .zero
+        let handPan = toolForNodeDrag == .hand ? nodeDrag?.translation ?? .zero : .zero
         return CGPoint(x: origin.x + backgroundPan.width + handPan.width,
                        y: origin.y + backgroundPan.height + handPan.height)
     }
 
     var body: some View {
         GeometryReader { geo in
-            let marquee = pansBackground ? nil : backgroundDrag.map { selectionRect(for: $0, in: geo.size) }
+            let marquee = backgroundDragPans == false ? backgroundDrag.map { selectionRect(for: $0, in: geo.size) } : nil
             let highlightedIDs = marquee.map(nodes(in:)) ?? selectedIDs
+            let focusIDs = Set(data.focus(on: today))
             ZStack(alignment: .topLeading) {
                 grid
                     .contentShape(Rectangle())
                     .gesture(backgroundGesture(in: geo.size))
                     .onTapGesture {
-                        if !choosingFocus { setSelection([]) }
+                        if !choosingFocus && !spaceHeld { setSelection([]) }
                     }
                     .accessibilityHidden(true)
                 connections(highlightedIDs)
                     .allowsHitTesting(false)
                 ForEach(data.nodes) { node in
-                    card(node, selected: highlightedIDs.contains(node.id))
+                    card(node, selected: highlightedIDs.contains(node.id), inFocus: focusIDs.contains(node.id))
                 }
                 if let marquee, !marquee.isEmpty {
                     Path(marquee)
@@ -79,7 +89,7 @@ struct BoardView<MenuContent: View>: View {
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                 }
-                ScrollCapture { event, location in
+                BoardInputMonitor { event, location in
                     if inspectorVisible && location.x > geo.size.width - 305
                         && location.y > 88 && location.y < geo.size.height - 70 {
                         return false
@@ -93,6 +103,8 @@ struct BoardView<MenuContent: View>: View {
                         origin.y += event.scrollingDeltaY
                     }
                     return true
+                } spaceChanged: { held in
+                    spaceHeld = held
                 }
                 .allowsHitTesting(false)
             }
@@ -122,6 +134,12 @@ struct BoardView<MenuContent: View>: View {
             .onChange(of: origin) { updateNewPoint(geo.size) }
             .onChange(of: scale) { updateNewPoint(geo.size) }
             .onChange(of: geo.size) { updateNewPoint(geo.size) }
+            .onChange(of: backgroundDrag == nil) { _, finished in
+                if finished { backgroundDragPans = nil }
+            }
+            .onChange(of: nodeDrag == nil) { _, finished in
+                if finished { nodeDragTool = nil }
+            }
             .onChange(of: scrollToNode) { _, id in
                 guard let node = data.node(id) else { return }
                 let x = node.x * scale + origin.x
@@ -143,12 +161,16 @@ struct BoardView<MenuContent: View>: View {
     private func backgroundGesture(in viewport: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 3, coordinateSpace: .named("board"))
             .updating($backgroundDrag) { value, state, _ in state = value }
+            .onChanged { _ in
+                if backgroundDragPans == nil { backgroundDragPans = pansBackground }
+            }
             .onEnded { value in
-                if pansBackground {
+                if backgroundDragPans ?? pansBackground {
                     pan(by: value.translation)
                 } else {
                     setSelection(nodes(in: selectionRect(for: value, in: viewport)))
                 }
+                backgroundDragPans = nil
             }
     }
 
@@ -261,28 +283,27 @@ struct BoardView<MenuContent: View>: View {
         }
     }
 
-    private func card(_ node: WorkspaceNode, selected: Bool) -> some View {
+    private func card(_ node: WorkspaceNode, selected: Bool, inFocus: Bool) -> some View {
         let color = data.color(for: node)
-        let focus = data.focus(on: today).contains(node.id)
         let records = node.kind == .event ? data.records(for: node.id) : []
         let children = data.nodes.filter { $0.parentID == node.id }.count
         let at = screenPoint(node)
         return BoardCard(
-            node: node, color: color, selected: selected, inFocus: focus, childCount: children,
+            node: node, color: color, selected: selected, inFocus: inFocus, pinned: data.isFocusPinned(node.id), childCount: children,
             records: records, choose: { select(node.id) }, openRecord: openRecord, menu: { showMenu(node) }
         )
         .frame(width: node.canvasFrame.width, height: node.canvasFrame.height)
         .overlay {
-            if choosingFocus && node.kind == .event && !focus {
+            if choosingFocus && node.kind == .event && !inFocus {
                 Button { select(node.id) } label: {
                     Rectangle().fill(.clear).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("加入今日两件事：\(node.name)")
+                .accessibilityLabel("加入今日三件事：\(node.name)")
             }
         }
-        .opacity(choosingFocus && (node.kind == .goal || focus) ? 0.5 : 1)
-        .allowsHitTesting(!choosingFocus || (node.kind == .event && !focus))
+        .opacity(choosingFocus && (node.kind == .goal || inFocus) ? 0.5 : 1)
+        .allowsHitTesting(!choosingFocus || (node.kind == .event && !inFocus))
         .contextMenu { showMenu(node) }
         .gesture(
             DragGesture(minimumDistance: 4, coordinateSpace: .named("board"))
@@ -290,9 +311,13 @@ struct BoardView<MenuContent: View>: View {
                     guard !choosingFocus else { return }
                     state = NodeDrag(source: node.id, translation: value.translation)
                 }
+                .onChanged { _ in
+                    if !choosingFocus && nodeDragTool == nil { nodeDragTool = activeTool }
+                }
                 .onEnded { value in
+                    defer { nodeDragTool = nil }
                     guard !choosingFocus else { return }
-                    if hand {
+                    if toolForNodeDrag == .hand {
                         pan(by: value.translation)
                     } else {
                         move(dragGroup(from: node.id), CGSize(width: value.translation.width / scale,
@@ -307,8 +332,12 @@ struct BoardView<MenuContent: View>: View {
 
     private func toolbar(in size: CGSize) -> some View {
         HStack(spacing: 3) {
-            IconButton(icon: "cursorarrow", label: "选择节点，拖动空白处框选", active: !hand) { hand = false }
-            IconButton(icon: "hand.raised", label: "拖动画布", active: hand) { hand = true }
+            IconButton(icon: "cursorarrow", label: "选择节点，拖动空白处框选", active: activeTool == .select) {
+                selectedTool = .select
+            }
+            IconButton(icon: "hand.raised", label: "手形工具，按住空格临时切换", active: activeTool == .hand) {
+                selectedTool = .hand
+            }
             Rectangle().fill(Theme.line).frame(width: 1, height: 16).padding(.horizontal, 4)
             IconButton(icon: "minus", label: "缩小") { zoom(scale / 1.18, around: center(size)) }
             Button { zoom(1, around: center(size)) } label: {
@@ -433,6 +462,7 @@ private struct BoardCard<MenuContent: View>: View {
     let color: NodeColor
     let selected: Bool
     let inFocus: Bool
+    let pinned: Bool
     let childCount: Int
     let records: [Execution]
     let choose: () -> Void
@@ -450,8 +480,10 @@ private struct BoardCard<MenuContent: View>: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if inFocus {
-                    Image(systemName: "sun.max.fill").font(.system(size: 10)).foregroundStyle(color.ink)
-                        .help("今日两件事")
+                    Image(systemName: pinned ? "pin.fill" : "sun.max.fill")
+                        .font(.system(size: 10))
+                        .foregroundStyle(color.ink)
+                        .help(pinned ? "已固定到今日三件事" : "今日三件事")
                 }
                 Menu(content: menu) {
                     Image(systemName: "ellipsis")
@@ -541,37 +573,83 @@ struct RecordMark: View {
     }
 }
 
-private struct ScrollCapture: NSViewRepresentable {
-    let handle: (NSEvent, CGPoint) -> Bool
+private struct BoardInputMonitor: NSViewRepresentable {
+    let scroll: (NSEvent, CGPoint) -> Bool
+    let spaceChanged: (Bool) -> Void
 
     func makeNSView(context: Context) -> ObserverView {
         ObserverView()
     }
 
     func updateNSView(_ view: ObserverView, context: Context) {
-        view.handle = handle
+        view.scroll = scroll
+        view.spaceChanged = spaceChanged
     }
 
     final class ObserverView: NSView {
-        var handle: ((NSEvent, CGPoint) -> Bool)?
+        var scroll: ((NSEvent, CGPoint) -> Bool)?
+        var spaceChanged: ((Bool) -> Void)?
         private var monitor: Any?
+        private var spaceHeld = false
+        private var consumesSpace = false
+        private static let spaceKeyCode: UInt16 = 49
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
-            guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify]) { [weak self] event in
-                guard let self, let window = self.window, event.window === window, window.attachedSheet == nil else { return event }
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+            setSpaceHeld(false)
+            guard let window else { return }
+            NotificationCenter.default.addObserver(self, selector: #selector(windowResignedKey),
+                                                   name: NSWindow.didResignKeyNotification, object: window)
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .magnify, .keyDown, .keyUp]) { [weak self] event in
+                guard let self, let window = self.window else { return event }
+                if event.type == .keyDown || event.type == .keyUp {
+                    return self.handleSpace(event, in: window)
+                }
+                guard event.window === window, window.attachedSheet == nil else { return event }
                 let point = self.convert(event.locationInWindow, from: nil)
                 guard self.bounds.contains(point) else { return event }
-                let handled = self.handle?(event, CGPoint(x: point.x, y: self.bounds.height - point.y))
+                let handled = self.scroll?(event, CGPoint(x: point.x, y: self.bounds.height - point.y))
                 return handled == true ? nil : event
             }
         }
 
+        private func handleSpace(_ event: NSEvent, in window: NSWindow) -> NSEvent? {
+            guard event.keyCode == Self.spaceKeyCode else { return event }
+            if event.type == .keyUp {
+                let consumed = consumesSpace
+                setSpaceHeld(false)
+                return consumed ? nil : event
+            }
+            if spaceHeld { return consumesSpace ? nil : event }
+
+            let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+            guard !event.isARepeat, window.isKeyWindow, window.attachedSheet == nil,
+                  event.modifierFlags.intersection(modifiers).isEmpty,
+                  (window.firstResponder as? NSTextView)?.isEditable != true else { return event }
+
+            let pointer = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            consumesSpace = bounds.contains(pointer)
+            setSpaceHeld(true)
+            return consumesSpace ? nil : event
+        }
+
+        @objc private func windowResignedKey(_ notification: Notification) {
+            setSpaceHeld(false)
+        }
+
+        private func setSpaceHeld(_ held: Bool) {
+            guard spaceHeld != held else { return }
+            spaceHeld = held
+            if !held { consumesSpace = false }
+            spaceChanged?(held)
+        }
+
         deinit {
             if let monitor { NSEvent.removeMonitor(monitor) }
+            NotificationCenter.default.removeObserver(self)
         }
     }
 }

@@ -26,11 +26,11 @@
 
 <img src="docs/screenshots/event-details.jpg" alt="力量训练的事件详情，包含上级目标、执行记录和子事件" width="350">
 
-### 选出今日两件事，按日回顾
+### 选出今日三件事，按日回顾
 
-每天从画布选出最多两件事，在侧栏查看执行状态。点击日历上的日期，即可查看那天的执行时间和备注。
+每天从画布选出最多三件事，在侧栏查看执行状态。通过事件旁的「···」菜单可以固定事件，让它每天占用一个名额。点击日历上的日期，即可查看那天的执行时间和备注。
 
-<img src="docs/screenshots/daily-calendar.jpg" alt="今日两件事与执行日历，显示所选日期的三条执行记录" width="350">
+<img src="docs/screenshots/daily-calendar.jpg" alt="侧栏执行日历，显示所选日期的三条执行记录" width="350">
 
 首次运行会生成一份示例工作区，可在应用内清除示例。工作区数据保存在本机 `~/Library/Application Support/Jingwei/workspace.json`。
 

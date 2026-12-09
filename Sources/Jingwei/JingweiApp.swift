@@ -60,7 +60,8 @@ struct WorkspaceView: View {
                     openNode: reveal,
                     record: newExecution,
                     openRecord: { sheet = .execution($0, editing: false) },
-                    removeFocus: { id in store.change { $0.removeFocus(id, on: today) } }
+                    toggleFocusPin: toggleFocusPin,
+                    removeFocus: removeFocus
                 )
                 .frame(width: geo.size.width < 1100 ? 310 : 346)
             }
@@ -211,13 +212,18 @@ struct WorkspaceView: View {
         Button("编辑\(node.kind.title)…") { sheet = .node(node, isNew: false) }
         Divider()
         if node.kind == .event {
+            let focus = store.data.focus(on: today)
+            let isPinned = store.data.isFocusPinned(node.id)
+            let isInFocus = focus.contains(node.id)
             Button("记录执行…") { newExecution(node.id) }
-            if store.data.focus(on: today).contains(node.id) {
-                Button("移出今日两件事") { store.change { $0.removeFocus(node.id, on: today) } }
+            if isInFocus {
+                Button(isPinned ? "取消固定并移出" : "移出今日三件事") { removeFocus(node.id) }
             } else {
-                Button("加入今日两件事") { addFocus(node.id) }
-                    .disabled(store.data.focus(on: today).count == 2)
+                Button("加入今日三件事") { addFocus(node.id) }
+                    .disabled(focus.count >= WorkspaceData.focusLimit)
             }
+            Button(isPinned ? "取消固定" : "固定到今日三件事") { toggleFocusPin(node.id) }
+                .disabled(!isInFocus && focus.count >= WorkspaceData.focusLimit)
         }
         Button(node.kind == .goal ? "新建关联事件…" : "新建子事件…") { create(.event, parentID: node.id) }
         Button(node.kind == .goal ? "绑定已有事件…" : "绑定已有子事件…") { sheet = .attach(node.id) }
@@ -285,9 +291,19 @@ struct WorkspaceView: View {
     }
 
     private func addFocus(_ id: UUID) {
-        guard !store.data.focus(on: today).contains(id), store.data.focus(on: today).count < 2 else { return }
         store.change { _ = $0.setFocus(id, on: today) }
         choosingFocus = false
+    }
+
+    private func toggleFocusPin(_ id: UUID) {
+        store.change { data in
+            _ = data.setFocusPinned(!data.isFocusPinned(id), for: id, on: today)
+        }
+        choosingFocus = false
+    }
+
+    private func removeFocus(_ id: UUID) {
+        store.change { $0.removeFocus(id, on: today) }
     }
 
     private func create(_ kind: NodeKind, parentID: UUID? = nil) {
