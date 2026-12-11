@@ -5,7 +5,7 @@ struct DailySidebar: View {
     let today: Date
     @Binding var choosingFocus: Bool
     let openNode: (UUID) -> Void
-    let record: (UUID) -> Void
+    let record: (UUID, Date) -> Void
     let openRecord: (Execution) -> Void
     let toggleFocusPin: (UUID) -> Void
     let removeFocus: (UUID) -> Void
@@ -23,16 +23,14 @@ struct DailySidebar: View {
     }
 
     var body: some View {
-        let pendingIDs = data.pendingFocus(on: today)
-        let pendingToday = pendingIDs.compactMap { data.node($0) }
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                focusPanel(pendingIDs: Set(pendingIDs))
+                focusPanel(pendingIDs: Set(data.pendingFocus(on: today)))
                     .padding(.horizontal, 22)
                     .padding(.top, 25)
                     .padding(.bottom, 22)
                 Rectangle().fill(Theme.line).frame(height: 1)
-                calendarPanel(pendingToday: pendingToday)
+                calendarPanel
                     .padding(.horizontal, 22)
                     .padding(.top, 23)
                     .padding(.bottom, 25)
@@ -126,7 +124,7 @@ struct DailySidebar: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            IconButton(icon: "plus.square", label: "记录执行") { record(node.id) }
+            IconButton(icon: "plus.square", label: "记录执行") { record(node.id, today) }
             Menu {
                 Button("查看事件") { openNode(node.id) }
                 Button(isPinned ? "取消固定" : "固定") { toggleFocusPin(node.id) }
@@ -145,7 +143,7 @@ struct DailySidebar: View {
         .framedSurface()
     }
 
-    private func calendarPanel(pendingToday: [WorkspaceNode]) -> some View {
+    private var calendarPanel: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack(spacing: 8) {
                 KindBadge(icon: "calendar", color: .blue, size: 31)
@@ -179,13 +177,13 @@ struct DailySidebar: View {
                             .frame(maxWidth: .infinity).frame(height: 22)
                     }
                     ForEach(monthGrid, id: \.self) { day in
-                        dayCell(day, pendingToday: pendingToday)
+                        dayCell(day)
                     }
                 }
             }
             .padding(10)
             .framedSurface(radius: 9)
-            dayDetails(pending: calendar.isDate(selectedDate, inSameDayAs: today) ? pendingToday : [])
+            dayDetails
         }
     }
 
@@ -196,12 +194,17 @@ struct DailySidebar: View {
         return (0..<cells).compactMap { calendar.date(byAdding: .day, value: $0 - leading, to: month) }
     }
 
-    private func dayCell(_ day: Date, pendingToday: [WorkspaceNode]) -> some View {
+    private func pendingEvents(on day: Date) -> [WorkspaceNode] {
+        guard calendar.compare(day, to: today, toGranularity: .day) != .orderedDescending else { return [] }
+        return data.pendingFocus(on: day).compactMap { data.node($0) }
+    }
+
+    private func dayCell(_ day: Date) -> some View {
         let isToday = calendar.isDate(day, inSameDayAs: today)
         let isSelected = calendar.isDate(day, inSameDayAs: selectedDate)
         let inMonth = calendar.isDate(day, equalTo: month, toGranularity: .month)
         let records = data.records(on: day)
-        let pending = isToday ? pendingToday : []
+        let pending = pendingEvents(on: day)
         let summary = daySummary(executed: records.count, pending: pending.count)
         return Button {
             if !inMonth {
@@ -244,8 +247,9 @@ struct DailySidebar: View {
         return pending == 0 ? executionCount : "\(executionCount) · \(pending) 件待记录"
     }
 
-    private func dayDetails(pending: [WorkspaceNode]) -> some View {
+    private var dayDetails: some View {
         let records = data.records(on: selectedDate)
+        let pending = pendingEvents(on: selectedDate)
         return VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text(formattedDay(selectedDate)).font(.system(size: 12, weight: .semibold))
@@ -295,13 +299,13 @@ struct DailySidebar: View {
                 }
             }
             ForEach(pending) { event in
-                pendingRow(event)
+                pendingRow(event, on: selectedDate)
             }
         }
     }
 
-    private func pendingRow(_ event: WorkspaceNode) -> some View {
-        Button { record(event.id) } label: {
+    private func pendingRow(_ event: WorkspaceNode, on day: Date) -> some View {
+        Button { record(event.id, day) } label: {
             HStack(spacing: 9) {
                 KindBadge(icon: "clock", color: .amber, size: 25)
                 VStack(alignment: .leading, spacing: 3) {

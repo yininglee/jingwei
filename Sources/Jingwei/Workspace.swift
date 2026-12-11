@@ -79,11 +79,17 @@ struct CanvasNote: Codable, Identifiable, Equatable {
 struct WorkspaceData: Codable {
     static let focusLimit = 3
 
+    private struct PinnedFocusSnapshot: Codable {
+        let day: Date
+        var ids: [UUID]
+    }
+
     var nodes: [WorkspaceNode]
     var executions: [Execution]
     var focusByDay: [String: [UUID]]
     var notes: [CanvasNote] = []
     private var pinnedFocusIDs: [UUID]
+    private var pinnedFocusHistory: [PinnedFocusSnapshot] = []
 
     init(nodes: [WorkspaceNode] = [], executions: [Execution] = [], focusByDay: [String: [UUID]] = [:]) {
         self.nodes = nodes
@@ -93,7 +99,7 @@ struct WorkspaceData: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case nodes, executions, focusByDay, pinnedFocusIDs, notes
+        case nodes, executions, focusByDay, pinnedFocusIDs, pinnedFocusHistory, notes
     }
 
     init(from decoder: Decoder) throws {
@@ -102,6 +108,7 @@ struct WorkspaceData: Codable {
         executions = try values.decode([Execution].self, forKey: .executions)
         focusByDay = try values.decode([String: [UUID]].self, forKey: .focusByDay)
         pinnedFocusIDs = try values.decodeIfPresent([UUID].self, forKey: .pinnedFocusIDs) ?? []
+        pinnedFocusHistory = try values.decodeIfPresent([PinnedFocusSnapshot].self, forKey: .pinnedFocusHistory) ?? []
         notes = try values.decodeIfPresent([CanvasNote].self, forKey: .notes) ?? []
     }
 
@@ -150,7 +157,8 @@ struct WorkspaceData: Codable {
     func focus(on day: Date) -> [UUID] {
         var result: [UUID] = []
         let dailyIDs = focusByDay[dayKey(day)] ?? []
-        for id in pinnedFocusIDs + dailyIDs where !result.contains(id) && node(id)?.kind == .event {
+        let pinnedIDs = pinnedFocusHistory.last { $0.day <= day }?.ids ?? []
+        for id in pinnedIDs + dailyIDs where !result.contains(id) && node(id)?.kind == .event {
             result.append(id)
             if result.count == Self.focusLimit { break }
         }
@@ -159,6 +167,22 @@ struct WorkspaceData: Codable {
 
     func isFocusPinned(_ id: UUID) -> Bool {
         pinnedFocusIDs.contains(id)
+    }
+
+    mutating func startPinnedFocusHistory(on day: Date) -> Bool {
+        guard pinnedFocusHistory.isEmpty, !pinnedFocusIDs.isEmpty else { return false }
+        recordPinnedFocus(on: day)
+        return true
+    }
+
+    private mutating func recordPinnedFocus(on day: Date) {
+        let start = Calendar.current.startOfDay(for: day)
+        if let index = pinnedFocusHistory.firstIndex(where: { $0.day == start }) {
+            pinnedFocusHistory[index].ids = pinnedFocusIDs
+        } else {
+            pinnedFocusHistory.append(PinnedFocusSnapshot(day: start, ids: pinnedFocusIDs))
+            pinnedFocusHistory.sort { $0.day < $1.day }
+        }
     }
 
     func pendingFocus(on day: Date) -> [UUID] {
@@ -195,11 +219,15 @@ struct WorkspaceData: Codable {
                 focusByDay[key, default: []].append(id)
             }
         }
+        recordPinnedFocus(on: day)
         return true
     }
 
     mutating func removeFocus(_ id: UUID, on day: Date) {
-        pinnedFocusIDs.removeAll { $0 == id }
+        if isFocusPinned(id) {
+            pinnedFocusIDs.removeAll { $0 == id }
+            recordPinnedFocus(on: day)
+        }
         focusByDay[dayKey(day)]?.removeAll { $0 == id }
     }
 
@@ -210,6 +238,9 @@ struct WorkspaceData: Codable {
         }
         executions.removeAll { ids.contains($0.eventID) }
         pinnedFocusIDs.removeAll { ids.contains($0) }
+        for index in pinnedFocusHistory.indices {
+            pinnedFocusHistory[index].ids.removeAll { ids.contains($0) }
+        }
         focusByDay = focusByDay.mapValues { $0.filter { !ids.contains($0) } }
     }
 
@@ -264,7 +295,10 @@ final class WorkspaceStore: ObservableObject {
         self.url = url ?? directory.appending(path: "workspace.json")
         if FileManager.default.fileExists(atPath: self.url.path) {
             do {
-                data = try JSONDecoder().decode(WorkspaceData.self, from: Data(contentsOf: self.url))
+                var loaded = try JSONDecoder().decode(WorkspaceData.self, from: Data(contentsOf: self.url))
+                let recordedInitialPins = loaded.startPinnedFocusHistory(on: Date())
+                data = loaded
+                if recordedInitialPins { persist() }
             } catch {
                 data = WorkspaceData()
                 loadFailed = true

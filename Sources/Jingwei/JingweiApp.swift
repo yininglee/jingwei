@@ -360,7 +360,10 @@ struct WorkspaceView: View {
         return position
     }
 
-    private func newExecution(_ id: UUID) {
-        sheet = .execution(Execution(eventID: id, date: Date(), detail: ""), editing: true)
+    private func newExecution(_ id: UUID, on day: Date = Date()) {
+        let now = Date()
+        let calendar = Calendar.current
+        let date = calendar.isDate(day, inSameDayAs: now) ? now : day
+        sheet = .execution(Execution(eventID: id, date: date, detail: ""), editing: true)
     }
 }

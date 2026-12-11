@@ -8,13 +8,14 @@ struct WorkspaceChecks {
         checks.testDescendantExecutionsAppearOnBothAncestorsAndOnceOnCalendar()
         checks.testFocusEnforcesThreeDistinctEventsPerLocalDay()
         try checks.testPinnedFocusSurvivesRolloverAndReload()
+        try checks.testLegacyPinnedFocusStartsHistoryWithoutBackfillingPlans()
         checks.testPendingFocusClearsWhenAnExecutionIsRecorded()
         checks.testCycleIsRejectedAndDeletingParentKeepsChildRecords()
         checks.testLocalReloadAndClearingExamplesPreserveUserRecords()
         checks.testDetachingAnEventPreservesItsSubtreeAndRecords()
         checks.testSelectingAndMovingSeveralNodes()
         checks.testCanvasNoteSurvivesEditsAndReload()
-        print("9 workspace checks passed.")
+        print("10 workspace checks passed.")
     }
 
     private func expect(_ condition: Bool, line: UInt = #line) {
@@ -127,6 +128,46 @@ struct WorkspaceChecks {
             expect(!data.isFocusPinned(overflow.id))
             expect(data.focus(on: laterDay).isEmpty)
         })
+        let history = WorkspaceStore(url: url).data
+        expect(history.pendingFocus(on: day) == [additional.id, saved.id, temporary.id])
+        expect(history.pendingFocus(on: nextDay) == [saved.id])
+        expect(history.pendingFocus(on: laterDay).isEmpty)
+    }
+
+    @MainActor
+    func testLegacyPinnedFocusStartsHistoryWithoutBackfillingPlans() throws {
+        struct LegacyWorkspace: Encodable {
+            let nodes: [WorkspaceNode]
+            let executions: [Execution]
+            let focusByDay: [String: [UUID]]
+            let pinnedFocusIDs: [UUID]
+        }
+
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let url = folder.appending(path: "workspace.json")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let today = Date()
+        let yesterday = require(Calendar.current.date(byAdding: .day, value: -1, to: today))
+        let pinned = makeEvent("pinned")
+        let pending = makeEvent("pending")
+        let completed = makeEvent("completed")
+        let legacy = LegacyWorkspace(
+            nodes: [pinned, pending, completed],
+            executions: [Execution(eventID: completed.id, date: yesterday, detail: "")],
+            focusByDay: [dayKey(yesterday): [pending.id, completed.id]],
+            pinnedFocusIDs: [pinned.id]
+        )
+        try JSONEncoder().encode(legacy).write(to: url)
+
+        let store = WorkspaceStore(url: url)
+        expect(store.issue == nil)
+        expect(store.data.pendingFocus(on: yesterday) == [pending.id])
+        expect(store.data.pendingFocus(on: today) == [pinned.id])
+        let saved = try JSONDecoder().decode(WorkspaceData.self, from: Data(contentsOf: url))
+        expect(saved.pendingFocus(on: yesterday) == [pending.id])
+        expect(saved.pendingFocus(on: today) == [pinned.id])
     }
 
     func testPendingFocusClearsWhenAnExecutionIsRecorded() {
